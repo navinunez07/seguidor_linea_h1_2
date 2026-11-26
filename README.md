@@ -14,6 +14,27 @@ corre igual aquí que en el PC2: solo cambia `--iface lo`.
                                                  └────────────────────────────────────────────┘
 ```
 
+## Imágenes
+
+**El H1-2 simulado andando sobre las pistas** (MuJoCo, marcha RL de `unitree_rl_gym` con física):
+
+![Los cinco niveles en el simulador](docs/figuras/sim_niveles.png)
+
+**Lo que ve la D435i simulada** (izquierda, color; derecha, IR1 sin emisor), en los niveles 3, 2 y 4:
+
+![Cámara simulada: color e IR](docs/figuras/niveles_color_ir.png)
+
+**Percepción:** vista desde arriba (1 cm por píxel), línea detectada en verde y barra de fin en rojo:
+
+![Percepción en vista de pájaro](docs/figuras/percepcion_bev.png)
+
+**Primera tirada en el robot real** (26/11/2026, media velocidad, llegó a la barra: error lateral medio de 2.1 cm):
+
+![Tirada real 074554](registros_robot_real/metricas/20261126_074554.png)
+
+Las imágenes del simulador se regeneran con `python3 herramientas/capturas_simulador.py`, y las métricas y
+gráficas de las tiradas con `python3 herramientas/metricas_tiradas.py <carpeta_de_registros>`.
+
 ## Bringup: que camine solo
 
 ```bash
