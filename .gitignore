@@ -1,0 +1,14 @@
+# se regeneran con el simulador
+registros_sim/
+registros_seguidor/
+capturas/
+__pycache__/
+*.pyc
+sim/MUJOCO_LOG.TXT
+MUJOCO_LOG.TXT
+# LaTeX auxiliares
+docs/*.aux
+docs/*.log
+docs/*.out
+docs/*.toc
+docs/*.synctex.gz

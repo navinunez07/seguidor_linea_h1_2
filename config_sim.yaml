@@ -1,0 +1,132 @@
+# Configuracion del simulador del reto seguidor de linea (H1-2 + D435i en MuJoCo).
+# Todo lo que "imita" al robot real esta aqui para poder ajustarlo con lo medido.
+
+dds:
+  dominio: 0            # el mismo que usan wasd.py / cuadrado.py (ChannelFactoryInitialize(0, iface))
+  interfaz: lo          # en simulacion todo va por loopback: lanzar los scripts con --iface lo
+
+robot:
+  # modelo segun la marcha: el de 12 juntas de unitree_rl_gym (rl) o el de 27 de unitree_mujoco
+  modelo_rl: ../unitree_rl_gym/resources/robots/h1_2/scene.xml
+  modelo_cinematica: ../unitree_mujoco/unitree_robots/h1_2/scene.xml
+  fsm_inicial: 201      # 201 = ya "de pie con L2+UP". 0 obliga a pulsar 'u' en el puente
+  mode_machine: 6
+  lowstate_hz: 500
+
+# Controlador de marcha del robot simulado:
+#   rl          politica del H1-2 de unitree_rl_gym, con FISICA (puede caerse)  <- por defecto
+#   cinematica  planta cinematica propia (seccion "marcha" de abajo), no se cae
+tipo_marcha: rl
+
+marcha_rl:
+  repositorio: ../unitree_rl_gym          # relativo a esta carpeta
+  periodo_marcha_s: 0.8                   # ciclo con el que se entreno la politica
+  # Acondicionamiento de la orden para imitar la respuesta del H1-2 REAL (escalones de vyaw
+  # andando a 0.2 m/s, 03/10/2026, RESULTADOS.md del repo h1_2_utec): ganancia ~0.95,
+  # retardo efectivo 0.3-0.45 s, t63 0.48-0.64 s, t90 0.8-1.2 s, deriva izquierda 1.2-1.7 grados/s.
+  # Con estos valores la marcha simulada da 0.97 / 0.45 / 0.56 / 0.94 s y ~1.5 grados/s.
+  retardo_s: 0.15                         # RPC + control de marcha (todos los ejes)
+  tau_filtro_s: [0.0, 0.0, 0.30]          # primer orden extra en vyaw
+  ganancia_extra: [1.06, 1.0, 1.23]       # vx: con esto anda a ~0.228 m/s para 0.2 (real: +14 %);
+                                          # vyaw: la politica sola gira el 77 %
+  deriva_extra_rad_s: -0.0125             # la politica sola deriva +2.2 grados/s
+  # El robot real avanza en DIAGONAL, 7.5 +- 1.0 grados a la izquierda del eje de la camara
+  # (~3 cm/s de lado a 0.23 m/s; 05/10/2026). Se anade vy = tan(7.5) * vx a la orden.
+  diagonal_por_vx: 0.031                  # la politica ya va ~5.7 grados a la izquierda; con esto, ~7.5
+  v_max: [1.0, 0.5, 1.0]                  # dentro del rango de entrenamiento (+-1)
+  vx_minima_orden: 0.17                   # el H1-2 real andando no baja de ~0.18 m/s (h1_2_utec)
+  altura_inicial: 1.05                    # pelvis al reiniciar (m)
+  anclar_en_reposo: true                  # sin Move, mantener la pose (la politica se pasea sola)
+
+# Planta CINEMATICA (solo con tipo_marcha: cinematica): como responde el control de marcha
+# de Unitree a Move(vx, vy, vyaw).
+# El enunciado da cadencia 1.43 Hz y deriva ~2 grados/s; el resto son valores de partida
+# para que el equipo los MIDA (seccion 6.3) y los compare con el robot.
+marcha:
+  retardo_s: 0.25            # RPC + reaccion del control de marcha (tiempo muerto)
+  tau_s: [0.45, 0.45, 0.35]  # constante de tiempo de primer orden para vx, vy, vyaw
+  acel_max: [0.6, 0.4, 1.2]  # m/s^2, m/s^2, rad/s^2
+  v_max: [1.0, 0.4, 1.0]     # saturacion del propio firmware (no la del reto)
+  ganancia: [0.95, 0.90, 0.92]   # velocidad real / pedida
+  deriva_deg_s: 2.0          # deriva de rumbo al andar; signo aleatorio en cada tirada
+  ruido_vel: [0.02, 0.02, 0.03]  # ruido (desv. tipica) sobre la velocidad real
+  marcha_en_sitio: true      # en FSM 201 el H1-2 sigue pisando aunque v = 0
+  cadencia_hz: 1.43          # pasos por segundo (un ciclo completo = 2 pasos)
+  # Balanceo del cuerpo (amplitudes). Lo que hace oscilar la imagen.
+  bote_z_m: 0.012            # sube y baja una vez por paso (1.43 Hz)
+  vaiven_y_m: 0.025          # vaiven lateral una vez por ciclo (0.715 Hz)
+  roll_deg: 1.8              # una vez por ciclo
+  pitch_deg: 1.2             # una vez por paso
+  yaw_deg: 1.0               # una vez por ciclo
+  inclinacion_por_vx_deg: 2.0   # el robot se inclina hacia delante al acelerar (por m/s)
+
+camara:
+  # Pose de la D435i en torso_link, ajustada a lo MEDIDO en el robot real el 05/10/2026 con la
+  # cinta negra (repo h1_2_utec, seguidor_linea/config/geometria.yaml y docs/RESULTADOS.md):
+  #   altura 1.66 m (cinta metrica), inclinacion 52.29 grados RESPECTO DEL TORSO (54.10 con el
+  #   torso a +1.81), roll -0.67 grados. El yaw estatico medido no es fiable (pies alineados a
+  #   ojo: +3.08 y -1.0 en dos dias): se monta a 0; el avance en diagonal real se modela en la
+  #   marcha (marcha_rl.diagonal_por_vx).
+  # Todo RESPECTO DEL TORSO, como en el robot: en la calibracion real el torso estaba a pitch
+  # +1.81 y roll +1.51; el robot RL de pie esta a +0.95 y +0.13. Asi la camara queda a 1.660 m,
+  # 53.25 grados (52.29 + 0.96), roll -2.05 (-0.67 + 0.13 - 1.51) y yaw 0 (iterado en simulacion),
+  # y el seguidor, con la geometria real y la correccion lenta de postura, la ve igual que en el robot.
+  pos: [0.11109, 0.01750, 0.6490]
+  pitch_rad: 0.91290
+  roll_rad: -0.06366
+  yaw_rad: -0.00303
+  fps: 30
+  ancho: 640
+  alto: 480
+  # Intrinsecos medidos (seccion 3 del enunciado)
+  color: {fx: 604.1, fy: 603.6, cx: 321.3, cy: 236.4}
+  ir:    {fx: 378.8, fy: 378.8, cx: 321.5, cy: 236.0}
+  escala_profundidad: 0.001       # m por unidad
+  # Extrinsecos D435 (marco del enlace: x delante, y izquierda): el origen de la
+  # profundidad es IR1 (imager izquierdo); el modulo RGB esta 15 mm a su izquierda
+  # (extrinseco depth->color ~ [0.015, 0, 0] como en el real) e IR2 50 mm a la derecha.
+  offset_color_y: 0.015
+  base_estereo: 0.050
+  latencia_s: 0.040                # de la captura a que el fotograma esta disponible
+  profundidad_min_m: 0.28
+  profundidad_max_m: 8.0
+  ruido_profundidad_k: 0.0012      # sigma = k * z^2 (m)
+  # Sesgo medido de la profundidad real sobre este suelo: el plano da 1.677 m y 49.90 grados
+  # cuando la verdad es 1.65 m y 50.66. Lo reproduce z_medida = z + k2 * z^2 con k2 = 0.013.
+  sesgo_profundidad_k2: 0.013
+  # Sin emisor, la profundidad de este suelo dispersa 3-15 cm entre 0.5 y 3 m (medido)
+  ruido_sin_emisor: [0.03, 0.048]  # sigma = a + b * (z - 0.5) (m)
+  ruido_color: 2.0                 # sigma en niveles de gris (0-255)
+  # Vineteado del IR medido en la D435i real (06/10): brillo relativo por radio normalizado
+  # (0 = centro, 1 = borde vertical, 1.25 = esquina) en el suelo
+  # Exposicion automatica (como la D435i): la ganancia lleva la mediana de la imagen a estos
+  # valores (captura real del 06/10: IR ~100 en el suelo, color ~125)
+  exposicion_auto: true
+  mediana_ir: 76                   # ajustado para que el centro del suelo de 109 como en la real
+  mediana_color: 115               # ajustado para que el suelo de ~126 como en la real
+  vineteado_ir: [[0.0, 1.0], [0.3, 0.98], [0.5, 0.88], [0.7, 0.76], [0.9, 0.61], [1.1, 0.46], [1.3, 0.32]]
+  emisor_inicial: true             # patron de puntos en los infrarrojos
+                                   # (en el robot lo apagan al andar: los puntos caen sobre la cinta)
+  shm: h12_d435i_sim
+
+escena:
+  nivel_inicial: 1
+  # nivel 5 = pista REAL del laboratorio (cinta clara sobre moqueta oscura); colores en "laboratorio"
+  suelo_rgb: [0.82, 0.82, 0.80]
+  juntas_rgb: [0.72, 0.72, 0.70]   # juntas entre baldosas (distractor, seccion 6.2-4)
+  baldosa_m: 0.60
+  cinta_rgb: [0.06, 0.06, 0.07]
+  luz_sombra: 0.40                 # fraccion de luz que llega a la zona en sombra (nivel 3)
+
+registro:
+  carpeta: registros_sim           # verdad de terreno de cada tirada (CSV + JSON)
+  hz: 50
+
+laboratorio:                       # nivel 5 (pista real del laboratorio)
+  # Medido con la D435i del robot el 06/10/2026 (captura del video de camara.py, robot de pie en la
+  # salida): suelo gris claro y LISO (IR ~91-110, color ~125), cinta negra (~0.3 del suelo a
+  # resolucion completa, segun el 05/10), reflejos grandes de los focos del techo (hasta ~1.8 x
+  # el suelo), barra transversal tambien junto a los pies (salida).
+  cinta_rgb: [0.25, 0.25, 0.25]          # ~0.45 del suelo, como en la captura del 06/10
+  moqueta_rgb: [0.56, 0.56, 0.57]        # suelo
+  moqueta_motas_rgb: [0.54, 0.54, 0.55]  # textura muy suave (el suelo real es liso)

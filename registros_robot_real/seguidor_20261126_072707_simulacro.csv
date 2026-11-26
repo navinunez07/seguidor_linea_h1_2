@@ -1,0 +1,2 @@
+t,estado,ok,confianza,n_pts,e_lat_med,ang_med_deg,kappa_med,e_lat_est,d_fin,d_esq,mira_x,mira_y,kappa_pp,vx,vy,vyaw,enviado,roll_deg,pitch_deg,psi_deg,X,Y,v_est,t_proc_ms,edad_lowstate,fotograma,polaridad,n_mem,n_linea,x_linea_min,x_linea_max,x_traza_ini,escala_fin
+1795649236.247,SEGUIMIENTO,1,0.958,58,-0.0635,5.10,0.007,-0.0635,,,0.805,-0.033,-0.102,0.005,-0.035,-0.000,1,1.26,1.21,0.00,0.000,0.000,0.000,9.8,0.000,10546,oscura,58,58,0.28,2.57,0.28,

@@ -1,0 +1,751 @@
+\documentclass[11pt,a4paper]{article}
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage[spanish,es-noshorthands,es-nodecimaldot]{babel}
+\usepackage{lmodern}
+\usepackage[margin=2.2cm]{geometry}
+\usepackage{amsmath,amssymb}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{tabularx}
+\usepackage{float}
+\usepackage{caption}
+\usepackage{xcolor}
+\usepackage{listings}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,shapes.geometric,fit,calc}
+\usepackage{enumitem}
+\usepackage{fancyhdr}
+\usepackage[hidelinks]{hyperref}
+
+\definecolor{azul}{RGB}{20,70,140}
+\definecolor{gris}{RGB}{245,245,245}
+\definecolor{verde}{RGB}{0,110,60}
+
+\lstset{
+  basicstyle=\ttfamily\small,
+  backgroundcolor=\color{gris},
+  frame=single, rulecolor=\color{black!20},
+  breaklines=true, columns=fullflexible, keepspaces=true,
+  keywordstyle=\color{azul}\bfseries, commentstyle=\color{verde},
+  stringstyle=\color{red!60!black},
+  literate={á}{{\'a}}1 {é}{{\'e}}1 {í}{{\'i}}1 {ó}{{\'o}}1 {ú}{{\'u}}1 {ñ}{{\~n}}1
+           {Á}{{\'A}}1 {É}{{\'E}}1 {Í}{{\'I}}1 {Ó}{{\'O}}1 {Ú}{{\'U}}1 {Ñ}{{\~N}}1
+           {·}{{$\cdot$}}1 {→}{{$\rightarrow$}}2 {±}{{$\pm$}}1 {°}{{$^\circ$}}1,
+}
+\lstdefinelanguage{yaml}{morekeywords={true,false},sensitive=false,
+  morecomment=[l]{\#},morestring=[b]",}
+
+\newcommand{\cod}[1]{\texttt{#1}}
+\newcommand{\vect}[1]{\mathbf{#1}}
+
+\pagestyle{fancy}
+\fancyhf{}
+\fancyhead[L]{\small Seguidor de línea H1-2 en MuJoCo}
+\fancyhead[R]{\small R40-RT-H1\_2-0001}
+\fancyfoot[C]{\thepage}
+
+\title{\textbf{Seguidor de línea del humanoide Unitree H1-2}\\[4pt]
+\large Simulador MuJoCo, puentes de sensores y controlador en lazo cerrado con la D435i\\[2pt]
+\normalsize Explicación teórica, sintaxis de uso y estructura del sistema}
+\author{Ingeniería Mecatrónica -- UTEC\\ \small Reto técnico R40-RT-H1\_2-0001 (Robotics40)}
+\date{05/10/2026}
+
+\begin{document}
+\maketitle
+\thispagestyle{empty}
+
+\begin{abstract}
+Este documento describe el sistema desarrollado para el reto \emph{Robot humanoide Unitree H1-2 como seguidor de
+línea con realimentación por cámara}. Consta de dos partes. La primera es un \textbf{simulador} en MuJoCo que
+imita las interfaces del robot real: el servicio RPC de marcha que usa \cod{LocoClient}, el tópico
+\cod{rt/lowstate} con la IMU y la cámara RealSense D435i a través de un \cod{pyrealsense2} simulado. El robot
+simulado camina con física gracias a la política de marcha del H1-2 publicada por Unitree en \cod{unitree\_rl\_gym}.
+Así, el mismo programa corre en simulación y en el PC2 del robot cambiando solo la interfaz de red. La segunda es el
+\textbf{seguidor de línea}, organizado en los cinco bloques que exige el enunciado (percepción, estimación, control,
+supervisor y registro). Para cada bloque se explica la teoría, se da la sintaxis para ejecutarlo y configurarlo, y
+se muestran los resultados de verificación en los cuatro niveles de la pista.
+\end{abstract}
+
+\tableofcontents
+\newpage
+
+%=====================================================================
+\section{Planteamiento del problema}
+%=====================================================================
+El H1-2 debe caminar siguiendo una cinta oscura de \(5\,\mathrm{cm}\) pegada al suelo
+y detenerse por sí solo en una barra transversal de \(60\,\mathrm{cm}\). La única realimentación de posición es la
+cámara D435i de la cabeza. El robot se mueve con el control de marcha de Unitree mediante
+\cod{LocoClient.Move(vx, vy, vyaw)}: el equipo \emph{no} escribe el control de las piernas, sino el lazo que decide
+qué velocidades pedir. El enunciado señala cuatro dificultades:
+
+\begin{itemize}[leftmargin=*]
+  \item \textbf{Zona ciega.} La cámara está a más de \(1.5\,\mathrm{m}\) de altura, inclinada y sin cuello: el suelo
+        inmediatamente delante de los pies no se ve.
+  \item \textbf{Balanceo.} La marcha tiene una cadencia de \(1.43\,\mathrm{Hz}\); la imagen oscila en cada paso.
+  \item \textbf{Retardo y deriva.} La orden pasa por RPC y el control de marcha responde con retraso; sin
+        corrección, el rumbo deriva unos \(2^\circ/\mathrm{s}\).
+  \item \textbf{Sin odometría.} El odómetro del PC2 devuelve \((0,0,0)\).
+\end{itemize}
+
+La pista tiene cuatro niveles acumulativos (tabla~\ref{tab:niveles}). Una tirada tiene éxito si el robot llega a la
+barra sin que el pie se aleje más de \(30\,\mathrm{cm}\) de la línea y sin intervención del operador.
+
+\begin{table}[H]\centering
+\caption{Niveles de la pista (sección 4 del enunciado).}\label{tab:niveles}
+\begin{tabularx}{\linewidth}{lX}
+\toprule
+Nivel & Trazado \\ \midrule
+1 & Recta de \(4\,\mathrm{m}\), robot desalineado \(10^\circ\) en la salida, barra de fin. \\
+2 & Recta de \(2\,\mathrm{m}\), curva de \(90^\circ\) con \(R=2\,\mathrm{m}\), recta de \(2\,\mathrm{m}\). \\
+3 & Curva en S con \(R=1.2\,\mathrm{m}\), interrupción de \(40\,\mathrm{cm}\) y \(1\,\mathrm{m}\) en sombra. \\
+4 & Esquina de \(90^\circ\) en ángulo recto (giro sobre el eje) y recta de \(2\,\mathrm{m}\) (mérito). \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+%=====================================================================
+\section{Arquitectura general}
+%=====================================================================
+El sistema separa \emph{el robot} (real o simulado) del \emph{programa del equipo}. Entre ambos solo hay tres
+interfaces, las mismas que en el robot real (figura~\ref{fig:arq}).
+
+\begin{figure}[H]\centering
+\begin{tikzpicture}[
+  caja/.style={draw, rounded corners, align=center, minimum height=20mm, text width=3.8cm, fill=#1},
+  caja/.default=white, flecha/.style={-{Latex}, thick}, font=\small]
+\node[caja=blue!8] (seg) {\textbf{Seguidor}\\\cod{seguidor/}\\percepción, estimación, control, supervisor, registro};
+\node[caja=orange!12, right=6.2cm of seg] (pue) {\textbf{Puente}\\\cod{sim/puente\_sim.py}\\MuJoCo con física, marcha RL, verdad de terreno};
+\draw[flecha] ($(seg.east)+(0,0.6)$) -- node[above, font=\scriptsize]{RPC \cod{loco}: \cod{Move}, \cod{StopMove}} ($(pue.west)+(0,0.6)$);
+\draw[flecha] (pue.west) -- node[above, font=\scriptsize]{\cod{rt/lowstate}: IMU y juntas, 500 Hz} (seg.east);
+\draw[flecha] ($(pue.west)+(0,-0.6)$) -- node[above, font=\scriptsize]{D435i: memoria compartida, 30 fps} ($(seg.east)+(0,-0.6)$);
+\node[caja=gray!10, below=1.0cm of pue, minimum height=12mm] (real) {\textbf{H1-2 real}\\FSM 201 de Unitree, IMU, D435i por USB};
+\draw[dashed, thick] (pue) -- node[right, font=\footnotesize]{mismas interfaces} (real);
+\node[below=1.0cm of seg, align=center, font=\footnotesize, text width=3.8cm] (iface) {simulación: \cod{--iface lo}\\robot: \cod{--iface eth0}};
+\draw[dashed] (seg) -- (iface);
+\end{tikzpicture}
+\caption{El seguidor solo habla con el robot por tres interfaces. El puente las reproduce en simulación.}
+\label{fig:arq}
+\end{figure}
+
+El puente reparte el trabajo en \textbf{tres procesos} para que no compitan por el GIL de Python
+(figura~\ref{fig:procesos}). Publicar un \cod{LowState\_} en Python cuesta unos \(0.7\,\mathrm{ms}\), y a
+\(500\,\mathrm{Hz}\) eso ocupa un tercio de un núcleo. Renderizar las cuatro imágenes de la cámara cuesta unos
+\(30\,\mathrm{ms}\). Los procesos comparten el estado del robot en memoria compartida.
+
+\begin{figure}[H]\centering
+\begin{tikzpicture}[font=\small, p/.style={draw, rounded corners, fill=#1, align=center, minimum width=3.6cm, minimum height=1.1cm}, f/.style={-{Latex},thick}]
+\node[p=orange!15] (sim) {\textbf{proceso principal}\\simulación 500 Hz\\RPC \cod{loco} + mando};
+\node[p=green!12, right=1.5cm of sim] (est) {memoria\\\cod{h12\_d435i\_sim\_estado}\\(qpos, IMU, juntas)};
+\node[p=blue!10, right=1.5cm of est, yshift=0.9cm] (low) {\textbf{proceso lowstate}\\DDS \cod{rt/lowstate}\\500 Hz};
+\node[p=blue!10, right=1.5cm of est, yshift=-0.9cm] (cam) {\textbf{proceso cámara}\\render D435i 30 fps};
+\node[p=green!12, below=1.0cm of cam] (shm) {memoria \cod{h12\_d435i\_sim}\\(color, profundidad, IR1, IR2)};
+\draw[f] (sim) -- node[above]{escribe} (est);
+\draw[f] (est) -- (low); \draw[f] (est) -- (cam); \draw[f] (cam) -- node[right]{seqlock} (shm);
+\end{tikzpicture}
+\caption{Procesos del puente y memorias compartidas.}\label{fig:procesos}
+\end{figure}
+
+%=====================================================================
+\section{El simulador}
+%=====================================================================
+\subsection{Escena}
+La escena se construye con \cod{MjSpec} a partir del modelo de 12 juntas del H1-2 de \cod{unitree\_rl\_gym}
+(\cod{resources/robots/h1\_2/scene.xml}), sin modificarlo. Es el modelo con el que se entrenó la política de marcha:
+piernas articuladas y torso y brazos fijos. Se le añade:
+\begin{itemize}[leftmargin=*]
+  \item suelo claro y mate, con juntas de baldosa cada \(60\,\mathrm{cm}\), que hacen de distractor (pregunta 6.2-4);
+  \item la cinta de los cuatro niveles, cada uno en su zona del suelo, como cajas de \(5\,\mathrm{cm}\) de ancho;
+  \item la sombra del nivel 3, hecha de 20 planos negros translúcidos que dejan pasar el 40\% de la luz con una
+        penumbra de \(25\,\mathrm{cm}\). Solo la pintan las cámaras de color (grupo 3). El shadow-mapping real
+        costaba unos \(80\,\mathrm{ms}\) por fotograma en la GPU integrada;
+  \item la D435i, montada en \cod{torso\_link} según el \cod{camera\_joint} del URDF de Unitree:
+        \(\vect{p}=(0.111,\,0.0175,\,0.688)\,\mathrm{m}\) y pitch de \(0.886\,\mathrm{rad}\) (\(50.8^\circ\));
+  \item un acelerómetro y un giróscopo de MuJoCo en el sitio \cod{imu} del torso.
+\end{itemize}
+
+\subsection{Modelo de la cámara D435i}
+Cada sensor se modela como una cámara estenopeica con los intrínsecos medidos del enunciado:
+\begin{equation}
+u = f_x\,\frac{X}{Z} + c_x, \qquad v = f_y\,\frac{Y}{Z} + c_y,
+\end{equation}
+donde \((X,Y,Z)\) es el punto en el marco óptico (x a la derecha, y hacia abajo, z hacia delante).
+\begin{itemize}[leftmargin=*]
+  \item \textbf{Color}: \(f_x=604.1,\ f_y=603.6,\ c_x=321.3,\ c_y=236.4\).
+  \item \textbf{IR/profundidad}: \(f_x=f_y=378.8,\ c_x=321.5,\ c_y=236.0\).
+\end{itemize}
+MuJoCo expresa el punto principal respecto del centro de la imagen y con el eje x invertido. Lo comprobamos
+proyectando la cinta: hay que usar \(\texttt{principal\_pixel}=(W/2-c_x,\;H/2-c_y)\). Así, la proyección coincide con
+la imagen a menos de \(0.5\,\mathrm{px}\).
+
+\paragraph{Campo de visión y zona ciega.} El campo vertical es \(\mathrm{FOV}_v=2\arctan\!\big(H/(2f_y)\big)\). Con
+la cámara a altura \(h\) e inclinación \(\theta\), el suelo se ve entre
+\begin{equation}
+d_{\min} = \frac{h}{\tan(\theta+\mathrm{FOV}_v/2)}, \qquad d_{\max} = \frac{h}{\tan(\theta-\mathrm{FOV}_v/2)} .
+\end{equation}
+
+\begin{table}[H]\centering
+\caption{Campo de visión y zona ciega en la simulación (\(h=1.696\,\mathrm{m}\), \(\theta=50.8^\circ\)). Distancias medidas
+desde la pelvis.}
+\begin{tabular}{lcccc}\toprule
+Sensor & FOV horizontal & FOV vertical & primer suelo visible & último suelo útil \\ \midrule
+Color & \(55.8^\circ\) & \(43.4^\circ\) & \(0.65\,\mathrm{m}\) & \(3.16\,\mathrm{m}\)\\
+IR1 / profundidad & \(80.4^\circ\) & \(64.7^\circ\) & \(0.32\,\mathrm{m}\) & \(5.21\,\mathrm{m}\)\\ \bottomrule
+\end{tabular}
+\end{table}
+
+El IR ve el doble de suelo y tiene la mitad de zona ciega. Por eso el seguidor usa \textbf{IR1}.
+
+\paragraph{Profundidad.} MuJoCo devuelve la distancia \(z\) a lo largo del eje óptico. A eso se le añade:
+\begin{itemize}[leftmargin=*]
+  \item ruido proporcional al cuadrado de la distancia, \(\sigma_z = k\,z^2\) con \(k=0.0012\), como en un estéreo real;
+  \item cuantización a milímetros (escala \(0.001\,\mathrm{m}\)) y huecos aleatorios;
+  \item validez solo entre \(0.28\) y \(8\,\mathrm{m}\).
+\end{itemize}
+
+\paragraph{Emisor IR.} Con el emisor encendido se suma un patrón fijo de puntos. Su brillo cae como \(1/z^2\) y en
+IR2 aparecen desplazados por la disparidad \(u_2=u_1-f_x B/z\), con base estéreo \(B=50\,\mathrm{mm}\). Al apagarlo
+(\cod{rs.option.emitter\_enabled = 0}), la profundidad pierde las zonas lisas: la fracción de píxeles válidos baja
+del \(99\%\) al \(17\%\). Además, el IR se ilumina con su propia luz, como el emisor real, y \textbf{no ve la
+sombra} del nivel 3.
+
+\begin{figure}[H]\centering
+\includegraphics[width=0.78\linewidth]{figuras/camara_4flujos.png}
+\caption{Los cuatro flujos de la D435i simulada en la salida del nivel 1. Arriba, color y profundidad; abajo, IR1 e
+IR2 con el patrón del emisor. El color, con menos campo, aún no ve la barra a \(4\,\mathrm{m}\); el IR sí.}
+\end{figure}
+
+\subsection{Control de marcha: la política RL del H1-2}
+\label{sec:planta}
+El controlador de marcha del robot real (FSM 201) es software cerrado de Unitree. En la simulación se usa en su lugar
+la \textbf{política de marcha del H1-2 de \cod{unitree\_rl\_gym}} (\cod{deploy/pre\_train/h1\_2/motion.pt}, licencia
+BSD-3), en \cod{sim/marcha\_rl.py}. No es el controlador del firmware, sino el ejemplo público de Unitree, que hace lo
+mismo: recibe \((v_x,v_y,\omega)\) y mueve las piernas. Con ella el robot camina con \textbf{física real}: los pies
+empujan el suelo, el balanceo sale de la dinámica y el robot \textbf{puede caerse}. Su README la marca como versión
+\emph{preview}.
+
+\paragraph{Cómo funciona.} Es una red neuronal recurrente (LSTM) entrenada con aprendizaje por refuerzo (PPO).
+Cada \(20\,\mathrm{ms}\) (\(50\,\mathrm{Hz}\)) recibe un vector de 47 números:
+\begin{itemize}[leftmargin=*]
+  \item velocidad angular del cuerpo (\(\times0.25\)) y gravedad proyectada en el cuerpo, es decir, la inclinación;
+  \item la orden \((v_x,v_y,\omega)\) escalada por \((2,2,0.25)\);
+  \item ángulos de las 12 juntas de las piernas respecto de la postura nominal, y sus velocidades (\(\times0.05\));
+  \item la acción anterior;
+  \item \(\sin\) y \(\cos\) de la fase de marcha, con un ciclo de \(0.8\,\mathrm{s}\).
+\end{itemize}
+Devuelve 12 acciones \(\vect a\). El ángulo objetivo es \(\vect q^{*}=0.25\,\vect a+\vect q_0\), y un PD a
+\(500\,\mathrm{Hz}\) lo convierte en par:
+\begin{equation}
+\boldsymbol\tau = K_p\,(\vect q^{*}-\vect q) - K_d\,\dot{\vect q},
+\end{equation}
+con \(K_p\) de \(40\) a \(300\,\mathrm{Nm/rad}\) según la junta. La física avanza a \(2\,\mathrm{ms}\) y va unas 14 veces
+más rápida que el tiempo real en este PC; el puente la sincroniza con el reloj.
+
+\paragraph{Respuesta medida.} Se midió con escalones de orden, registrando la velocidad del cuerpo (pregunta 6.3 del
+enunciado). Estos son los valores que usa el seguidor para su modelo de la planta:
+
+\begin{table}[H]\centering
+\caption{Respuesta de la marcha RL a escalones de orden (marco del robot).}\label{tab:planta}
+\begin{tabular}{lccc}\toprule
+Eje & Ganancia (real/pedida) & Retardo & Constante de tiempo \(\tau\)\\ \midrule
+\(v_x\) & 1.0 & \(\sim0\,\mathrm{s}\) & \(0.6\,\mathrm{s}\)\\
+\(v_y\) & 0.7 & \(\sim0.14\,\mathrm{s}\) & \(0.5\,\mathrm{s}\)\\
+\(\omega\) & 0.7 & \(\sim0\,\mathrm{s}\) & \(0.16\,\mathrm{s}\)\\ \bottomrule
+\end{tabular}
+\end{table}
+
+Además, el rumbo deriva unos \(2^\circ/\mathrm{s}\) al andar (el enunciado da \(\sim\!2^\circ/\mathrm{s}\) para el
+robot real), y la marcha da 2.5 pasos por segundo, frente a los 1.43 del real.
+
+\paragraph{Anclaje en reposo.} Con orden cero, la política no se queda quieta: se va girando (\(\sim\!3.6^\circ/\mathrm{s}\))
+y desplazando. El robot real en FSM 201 sí se queda quieto. Por eso, mientras no hay un \cod{Move} activo, el
+simulador le pasa una pequeña orden correctora que mantiene la pose en la que se paró:
+\(\vect u = \mathrm{sat}\big(K\,\vect e_{\mathrm{pose}}\big)\). Es una ayuda propia del simulador
+(\cod{marcha\_rl.anclar\_en\_reposo}).
+
+\paragraph{Caídas.} Si la pelvis baja de \(0.55\,\mathrm{m}\) o el cuerpo se inclina más de \(60^\circ\), el puente lo
+registra como caída. La tirada no cuenta como éxito y el robot se recoloca con \cod{r}.
+
+\paragraph{Órdenes.} Como en el robot, una orden \cod{Move} caduca a \(1\,\mathrm{s}\): si no llegan órdenes nuevas,
+el robot para solo.
+
+\begin{figure}[H]\centering
+\includegraphics[width=0.85\linewidth]{figuras/marcha_rl.png}
+\caption{Marcha con física de la política RL a \(0.3\,\mathrm{m/s}\). Los brazos van fijos hacia delante porque el
+modelo de 12 juntas fija los codos en esa postura; la cámara no los ve.}
+\end{figure}
+
+\paragraph{Alternativa cinemática.} Con \cod{tipo\_marcha: cinematica} se usa la planta propia anterior
+(\cod{sim/marcha.py}). La base se mueve sin física según
+\(\dot{\vect v} = \big(\mathrm{sat}(G\,\vect u(t-\tau_d)) - \vect v\big)/\tau\), con valores supuestos: retardo de
+\(0.25\,\mathrm{s}\), deriva de \(\pm2^\circ/\mathrm{s}\), balanceo a \(1.43\,\mathrm{Hz}\) y pisadas con cinemática
+inversa. No se cae; sirve para pruebas rápidas.
+
+\subsection{Puentes con el SDK de Unitree}
+
+\paragraph{RPC \cod{loco}.} El puente registra un servidor RPC con el nombre del servicio de \cod{LocoClient}
+(versión de API \cod{2.0.0.0}). Así, \cod{LocoClient.Move()} del SDK funciona sin cambios
+(tabla~\ref{tab:rpc}).
+
+\begin{table}[H]\centering
+\caption{API del servicio \cod{loco} implementada en el puente.}\label{tab:rpc}
+\begin{tabularx}{\linewidth}{llX}\toprule
+ID & Función & Comportamiento en simulación \\ \midrule
+8001 & \cod{GetFsmId} & Devuelve \cod{\{"data": 201\}} (o la FSM actual). \\
+8002 & \cod{GetFsmMode} & 0 si anda, 1 si no. \\
+8101 & \cod{SetFsmId} & Se ignora, como en el H1-2: la FSM solo la cambia el mando (\cod{u}, \cod{b}). \\
+8105 & \cod{SetVelocity} & \cod{\{"velocity":[vx,vy,w],"duration":d\}}. Es lo que mandan \cod{Move}/\cod{StopMove}. Fuera de FSM 201/204 no mueve el robot. \\ \bottomrule
+\end{tabularx}
+\end{table}
+
+\paragraph{\cod{rt/lowstate}.} Se publica un \cod{unitree\_hg::LowState\_} a \(500\,\mathrm{Hz}\) con:
+\begin{itemize}[leftmargin=*]
+  \item \cod{imu\_state}: cuaternión \((w,x,y,z)\), \cod{rpy}, giróscopo y acelerómetro. Salen de los sensores
+        físicos de MuJoCo en el torso; el acelerómetro da la fuerza específica \(R^\top(\vect{a}-\vect{g})\);
+  \item las juntas de las piernas (\cod{q}, \cod{dq}) en el orden del robot, con \cod{motorstate=0};
+  \item \cod{mode\_machine} y \cod{tick}.
+\end{itemize}
+
+\paragraph{D435i (\cod{pyrealsense2} simulado).} La cámara se entrega en la memoria compartida
+\cod{/dev/shm/h12\_d435i\_sim} con un \emph{seqlock}. El escritor pone un contador impar mientras escribe y par al
+terminar; el lector copia y repite si el contador cambió. Nunca se lee un fotograma a medias y el escritor nunca
+espera. El paquete \cod{pyrealsense2\_sim/pyrealsense2} implementa la API de Intel:
+\begin{itemize}[leftmargin=*]
+  \item \cod{pipeline}, \cod{config}, \cod{frames} e intrínsecos/extrínsecos;
+  \item \cod{depth\_sensor} con \cod{get\_depth\_scale} y \cod{emitter\_enabled};
+  \item \cod{align}, \cod{colorizer}, \cod{rs2\_deproject\_pixel\_to\_point} y \cod{hardware\_reset}.
+\end{itemize}
+Como en el robot, solo un proceso puede abrir la cámara (\emph{Device or resource busy}).
+
+\subsection{Verdad de terreno}
+El puente conoce la geometría exacta de la pista y la pose real del robot. En cada tirada mide a \(50\,\mathrm{Hz}\) el
+error lateral de la pelvis y de cada pie (proyección sobre la polilínea de la pista) y la distancia de la puntera a la
+barra. Con eso escribe \cod{registros\_sim/verdad\_n<N>\_<fecha>.csv/.json}, lo que sustituye a la cinta métrica.
+Criterio de éxito:
+\begin{itemize}[leftmargin=*]
+  \item puntera a menos de \(10\,\mathrm{cm}\) antes de la barra (criterio propio: el enunciado no fija cuánto es
+        ``llegar'');
+  \item no pasarse más de \(30\,\mathrm{cm}\);
+  \item ningún pie a más de \(30\,\mathrm{cm}\) de la línea;
+  \item ninguna intervención.
+\end{itemize}
+
+%=====================================================================
+\section{El seguidor de línea: teoría}
+%=====================================================================
+\subsection{Percepción}
+\paragraph{Vista de pájaro (IPM).} Sea \(R\) la matriz cuyas columnas son los ejes ópticos expresados en el marco del
+robot (origen en el suelo bajo la pelvis, \(x\) delante, \(y\) izquierda, \(z\) arriba) y \(\vect{C}\) el centro
+óptico. Un punto del suelo \(\vect{G}=(x,y,0)\) se proyecta como \(\tilde{\vect{p}}\sim K R^\top(\vect{G}-\vect{C})\).
+Como \(z=0\), la relación suelo$\to$imagen es una \textbf{homografía}:
+\begin{equation}
+\tilde{\vect{p}} \sim H\begin{pmatrix}x\\y\\1\end{pmatrix},\qquad
+H = K\big[\,\bar{\vect r}_1\;\; \bar{\vect r}_2\;\; -R^\top\vect{C}\,\big],
+\end{equation}
+donde \(\bar{\vect r}_1\) y \(\bar{\vect r}_2\) son las dos primeras columnas de \(R^\top\). La imagen se reproyecta a
+una rejilla del suelo de \(1\,\mathrm{cm}\) por píxel, con \(x\in[0.2,\,2.6]\,\mathrm{m}\) e
+\(y\in[-1.3,\,1.3]\,\mathrm{m}\), mediante \cod{cv2.warpPerspective} con la inversa de \(H\) compuesta con el cambio
+de escala. A partir de aquí todo se mide en metros.
+
+\paragraph{Compensación del balanceo.} La cámara va rígida al torso. En cada fotograma se toma el roll \(\Delta\varphi\)
+y el pitch \(\Delta\vartheta\) de la IMU en el instante de captura y se corrige
+\begin{equation}
+R(t) = R_y(\Delta\vartheta)\,R_x(\Delta\varphi)\,R_0 ,
+\end{equation}
+con \(R_0\) la orientación calibrada con el cuerpo nivelado. Así, la línea medida no oscila a \(1.43\,\mathrm{Hz}\) y
+no hace falta filtrar la medida, que añadiría retardo.
+
+\paragraph{Umbral adaptativo.} Tras una mediana de \(5\times5\), que elimina los puntos del emisor, un píxel es
+``cinta'' si
+\begin{equation}
+I(\vect u) < (1-c)\,\bar I_w(\vect u), \qquad \bar I_w = \frac{B_w * (I\cdot V)}{B_w * V},
+\end{equation}
+con \(B_w\) un filtro de caja de \(41\times41\,\mathrm{px}\), \(V\) la máscara de píxeles válidos y \(c=0.5\). Al
+comparar con el entorno y no con un valor fijo, el criterio sobrevive a la sombra. Las juntas, con un contraste de
+\(\sim\!12\%\), no lo pasan.
+
+\paragraph{Recorrido del trazo.} En vez de buscar la línea por filas de la imagen, se \emph{camina} por ella:
+\begin{enumerate}[leftmargin=*]
+  \item Se busca una \textbf{semilla} en las filas más cercanas: una racha oscura de \(2.5\)--\(11\,\mathrm{cm}\) de
+        ancho, la más próxima a donde la memoria espera la línea.
+  \item Desde el punto \(\vect p_k\) con rumbo \(\vect d_k\), se avanza \(\Delta s=4\,\mathrm{cm}\) hasta
+        \(\vect q=\vect p_k+\Delta s\,\vect d_k\). Allí se busca la cinta en la perpendicular \(\vect n_k\) (\(\pm10\,\mathrm{cm}\))
+        y se recentra: \(\vect p_{k+1}=\vect q+\delta\,\vect n_k\).
+  \item El rumbo se actualiza con un giro acotado a \(12^\circ\) por paso. También se guarda el giro medio por paso
+        \(\bar\omega\), que es la curvatura local del tramo.
+  \item \textbf{Hueco}: si no hay cinta, se sigue avanzando con la misma curvatura (\(\vect d\leftarrow R(\bar\omega)\vect d\))
+        hasta \(55\,\mathrm{cm}\). Así se cruza la interrupción de \(40\,\mathrm{cm}\) también en curva.
+  \item \textbf{Cinta transversal}: si la racha es más ancha que la cinta, se mide su extensión a cada lado en cinco
+        puntos seguidos y se clasifica:
+        \begin{itemize}
+          \item \emph{barra de fin} (forma de T): más de \(15\,\mathrm{cm}\) a \textbf{los dos} lados;
+          \item \emph{esquina} (forma de L): un solo lado, más largo que media barra. Ese lado es el sentido del giro.
+        \end{itemize}
+        Medir en varios puntos evita confundir la barra vista en oblicuo con una esquina.
+\end{enumerate}
+Este recorrido sigue curvas cerradas, que por filas aparecerían como rachas horizontales, y no depende de que la
+línea sea función de \(x\).
+
+\paragraph{Salidas.} Con el trazo \(\{\vect p_k\}\) se calcula:
+\begin{itemize}[leftmargin=*]
+  \item la parábola \(y=a+bx+cx^2\) ajustada a los primeros \(0.8\,\mathrm{m}\): desplazamiento lateral bajo los pies
+        \(e=a\), ángulo \(\arctan b\) y curvatura;
+  \item la confianza
+        \begin{equation}
+        C=\min\!\Big(1,\frac{L_{\mathrm{trazo}}}{1.2\,\mathrm{m}}\Big)\Big(0.4+0.6\,\frac{n_{\mathrm{vistos}}}{n_{\mathrm{pasos}}}\Big),
+        \end{equation}
+        que combina cuánta línea se ve con qué fracción de los pasos encontró cinta.
+\end{itemize}
+El bloque tarda entre \(6\) y \(15\,\mathrm{ms}\) por fotograma.
+
+\begin{figure}[H]\centering
+\includegraphics[width=\linewidth]{figuras/percepcion_bev.png}
+\caption{Vista de pájaro y trazo detectado (verde) en distintas poses de los cuatro niveles: inicio desalineado, barra
+de fin (T), curva de \(R=2\,\mathrm{m}\), S con hueco y esquina (L).}
+\end{figure}
+
+\subsection{Calibración de la cámara con la profundidad}
+La altura y la inclinación no están documentadas (pregunta 6.1-2). Al arrancar se ajusta el plano del suelo a la
+nube de puntos de profundidad:
+\begin{enumerate}[leftmargin=*]
+  \item \textbf{RANSAC} con 60 hipótesis y tolerancia de \(15\,\mathrm{mm}\), y después mínimos cuadrados por SVD:
+        \(\vect n\cdot\vect P+d=0\). La altura es \(h=|d|\).
+  \item Con la normal \(\vect u=\vect n\) (hacia la cámara) se construyen los ejes del robot en el marco óptico:
+        \(\vect f=\mathrm{norm}\big(\hat z-(\hat z\cdot\vect u)\vect u\big)\), \(\vect l=\vect u\times\vect f\), y
+        \(R=[\vect f\;\vect l\;\vect u]^\top\).
+  \item Cada fotograma se toma con el cuerpo inclinado por la marcha. Se le quita esa inclinación con la IMU,
+        \(R_{0,i}=R_{\mathrm{tilt},i}^\top R_i\), se promedian \(1.5\,\mathrm{s}\) (dos ciclos de marcha) y se proyecta el
+        promedio a una rotación con SVD (\(R_0=UV^\top\)).
+\end{enumerate}
+En simulación mide \(1.696\,\mathrm{m}\) y \(50.76^\circ\) (la inclinación real es \(50.8^\circ\)), con un residuo
+del plano de \(4\,\mathrm{mm}\) RMS.
+
+\subsection{Estimación}
+\paragraph{Odometría por órdenes.} No hay odometría, así que:
+\begin{itemize}[leftmargin=*]
+  \item el \textbf{rumbo} \(\psi\) sale de la IMU;
+  \item el \textbf{avance} se estima pasando las órdenes enviadas por un modelo de la planta con un primer orden por
+        eje, \(\dot{\hat v}_j = (G_j\,u_j(t-\tau_d)-\hat v_j)/\tau_j\), y se integra con \(\psi\). Los parámetros son los
+        medidos con escalones (tabla~\ref{tab:planta}): \(G=(1.0,\,0.7,\,0.7)\), \(\tau=(0.6,\,0.5,\,0.16)\,\mathrm{s}\)
+        y \(\tau_d=0.05\,\mathrm{s}\).
+\end{itemize}
+Este avance deriva, pero solo hace falta en tramos cortos: la zona ciega (\(\sim\!0.3\,\mathrm{m}\)), el hueco y el
+final.
+
+\paragraph{Memoria de la línea.} Cada trazo se pasa al marco fijo ``odom'' con la pose del robot en el instante del
+fotograma. De la memoria anterior solo se conserva lo que queda \emph{detrás} del inicio del trazo nuevo (zona ciega);
+lo de delante lo sustituye el trazo nuevo. La memoria da la línea bajo los pies cuando la cámara ya no la ve y la
+posición de la barra o de la esquina cuando entran en la zona ciega. Ambas se estiman con la \emph{mediana} de las
+observaciones: se descartan las que se apartan más de \(15\,\mathrm{cm}\) y las tomadas a menos de \(0.6\,\mathrm{m}\),
+en el borde de la imagen.
+
+\paragraph{Estimación de la deriva.} La deriva de rumbo es una perturbación constante que el pure pursuit, sin acción
+integral, no elimina: dejaba un error lateral permanente de \(5\)--\(9\,\mathrm{cm}\). Se estima como la diferencia entre
+el giro medido y el que explica el modelo:
+\begin{equation}
+\dot{\hat\delta} = \frac{1}{T_\delta}\Big(\bar\omega_{\mathrm{IMU}} - \hat\omega_{\mathrm{modelo}} - \hat\delta\Big),
+\qquad T_\delta = 3\,\mathrm{s},
+\end{equation}
+y se compensa por adelantado en el control.
+
+\subsection{Control}
+\paragraph{Pure pursuit.} Se elige el primer punto de la línea a distancia \(L\) del robot, \(\vect m=(x_m,y_m)\). El
+arco de circunferencia tangente al rumbo que pasa por él tiene curvatura
+\begin{equation}
+\kappa = \frac{2\,y_m}{x_m^2+y_m^2}, \qquad \omega = v_x\,\kappa - \hat\delta .
+\end{equation}
+
+\paragraph{Predicción de la latencia.} Entre la cámara, el proceso, el RPC y la respuesta de la marcha pasan unos
+\(0.3\,\mathrm{s}\). El punto de mira se calcula desde la pose \emph{predicha}:
+\(\vect p' = R(-\omega\tau_l)(\vect p-\hat{\vect v}\tau_l)\).
+
+\paragraph{Punto de mira adaptativo.} Con \(L\) fijo, el pure pursuit recorta las curvas por dentro. Por eso se usa
+\(L=\max\!\big(L_{\min},\,L_0/(1+k_L|\kappa|)\big)\), con \(L_0=0.85\,\mathrm{m}\) en recta y \(L_{\min}=0.5\,\mathrm{m}\)
+en las curvas cerradas.
+
+\paragraph{Velocidades.}
+\begin{equation}
+v_x = \frac{v_{\mathrm{nom}}}{1+k_c|\kappa|}\,(0.4+0.6\,C),\qquad
+v_y = k_y\,e\,\max\!\Big(0,1-\frac{|\kappa|}{\kappa_0}\Big),
+\end{equation}
+\begin{itemize}[leftmargin=*]
+  \item \(v_x\) lleva una rampa de \(0.3\,\mathrm{m/s^2}\) y está saturada a los límites de la sección 10 del enunciado
+        (\(0.4\,\mathrm{m/s}\), \(0.2\,\mathrm{m/s}\) y \(0.5\,\mathrm{rad/s}\), o la mitad con \cod{--factor 0.5}).
+  \item \(v_y\) corrige el desplazamiento lateral sin girar, solo en tramos casi rectos. En curvas cerradas la medida
+        bajo los pies es peor y la corrección peleaba con el pure pursuit.
+  \item \textbf{Compensación de la ganancia de la planta.} La marcha solo da el 70\% de la \(v_y\) y el \(\omega\)
+        pedidos (tabla~\ref{tab:planta}). Por eso se manda la velocidad deseada dividida por esa ganancia:
+        \(u_j = v_j^{\mathrm{deseada}}/G_j\).
+\end{itemize}
+
+\paragraph{Parada en la barra sin odometría.} Con la distancia estimada \(d\) a la barra, el robot frena con
+\(v_x\le k\,(d-d_{\mathrm{obj}})\) y manda \cod{StopMove} cuando la distancia restante es menor que lo que recorrerá
+mientras frena:
+\begin{equation}
+d-d_{\mathrm{obj}} \le \hat v_x(\tau_d+\tau).
+\end{equation}
+
+\paragraph{Esquina.} Se aproxima igual, se detiene con la pelvis sobre la esquina y gira sobre el eje hasta
+\(\psi_0\pm90^\circ\) (IMU). Después olvida la memoria y sigue.
+
+\subsection{Supervisor}
+Es el único bloque que llama a \cod{Move} y \cod{StopMove} (figura~\ref{fig:estados}).
+\begin{itemize}[leftmargin=*]
+  \item Pasa a \textsc{Emergencia} si el roll o el pitch superan \(20^\circ\), si hay un motor en fallo, si
+        \cod{lowstate} no llega en \(0.25\,\mathrm{s}\), si la cámara no da fotogramas en \(0.6\,\mathrm{s}\), ante una
+        excepción o con Ctrl+C.
+  \item Un \textbf{vigilante} en un hilo aparte manda \cod{StopMove} si el lazo deja de latir \(0.5\,\mathrm{s}\).
+  \item \cod{Move} se envía con \cod{duration} = \(1\,\mathrm{s}\): si el programa muere, el robot para solo.
+\end{itemize}
+
+\begin{figure}[H]\centering
+\begin{tikzpicture}[font=\footnotesize,
+  e/.style={draw, rounded corners, fill=#1, minimum width=2.4cm, minimum height=7mm, align=center},
+  e/.default=blue!8, f/.style={-{Latex}}]
+\node[e=gray!15] (esp) at (0,0) {ESPERA};
+\node[e] (seg) at (4.0,0) {SEGUIMIENTO};
+\node[e] (afin) at (9.0,0) {APROX\_FIN};
+\node[e=green!15] (fin) at (13.6,0) {FIN};
+\node[e] (giro) at (4.0,2.6) {GIRO};
+\node[e] (aesq) at (9.0,2.6) {APROX\_ESQUINA};
+\node[e] (per) at (4.0,-2.2) {LINEA\_PERDIDA};
+\node[e=red!12] (par) at (4.0,-4.0) {PARADA};
+\node[e=red!25] (emg) at (11.0,-2.6) {EMERGENCIA};
+\draw[f] (esp) -- node[above, font=\scriptsize]{\cod{ANDAR}} (seg);
+\draw[f] (seg) -- node[above, font=\scriptsize]{barra confirmada} (afin);
+\draw[f] (afin) -- node[above, font=\scriptsize]{\(d\le\hat v(\tau_d{+}\tau)\)} (fin);
+\draw[f] (seg) -- node[below, sloped, font=\scriptsize]{esquina confirmada} (aesq);
+\draw[f] (aesq) -- node[above, font=\scriptsize]{en la esquina} (giro);
+\draw[f] (giro) -- node[left]{giro \(\pm90^\circ\) hecho} (seg);
+\draw[f] ([xshift=-4mm]seg.south) -- node[left]{sin línea delante} ([xshift=-4mm]per.north);
+\draw[f] ([xshift=4mm]per.north) -- node[right]{recuperada} ([xshift=4mm]seg.south);
+\draw[f] (per) -- node[right]{\(>1.5\,\mathrm{s}\)} (par);
+\node[below=2mm of emg, align=center, font=\scriptsize] {desde cualquier estado: inclinación \(>20^\circ\),\\motor en fallo, sin datos, excepción,\\Ctrl+C o vigilante (0.5 s sin latir)};
+\end{tikzpicture}
+\caption{Máquina de estados del supervisor.}\label{fig:estados}
+\end{figure}
+
+\subsection{Registro}
+Cada ciclo se escribe una fila CSV con el estado, la medida de percepción, la estimación, las órdenes, la IMU y los
+tiempos. Al final, un JSON resume las métricas de la sección 9 del enunciado:
+\begin{itemize}[leftmargin=*]
+  \item error lateral medio y máximo;
+  \item porcentaje del tiempo con la confianza sobre el umbral;
+  \item roll y pitch máximos;
+  \item suavidad de las órdenes;
+  \item duración.
+\end{itemize}
+
+%=====================================================================
+\section{Sintaxis de uso}
+%=====================================================================
+Todo se ejecuta desde \cod{\textasciitilde/Humanoide\_ws/seguidor\_linea\_sim}.
+
+\subsection{Bringup: el robot camina solo}
+\begin{lstlisting}[language=bash]
+./bringup.sh                     # nivel 1, con la ventana de MuJoCo
+./bringup.sh --nivel 3           # otro nivel (1 a 4)
+./bringup.sh --todos             # niveles 1, 2, 3 y 4 seguidos
+./bringup.sh --nivel 2 --ver     # + ventana del seguidor (vista de pájaro, trazo, punto de mira)
+./bringup.sh --factor 0.5        # velocidades a la mitad (primeras tiradas)
+./bringup.sh --simulacro         # el seguidor calcula pero no manda órdenes (hito 3)
+./bringup.sh --sin-visor         # sin ventana de MuJoCo (más rápido)
+./bringup.sh --dominio 5         # otro dominio DDS si ya hay un simulador abierto
+\end{lstlisting}
+
+\subsection{A mano: simulador, teleoperación, cámara y seguidor}
+\begin{lstlisting}[language=bash]
+./lanzar_sim.sh --nivel 1                    # terminal 1: el robot simulado
+./con_sim.sh ../code_cap/wasd.py --iface lo  # terminal 2: teleoperar (wasd.py original)
+./con_sim.sh herramientas/ver_camara.py      # terminal 3: los 4 flujos + IMU
+./con_sim.sh seguidor/seguidor.py --iface lo --ver   # el seguidor (pide teclear ANDAR)
+\end{lstlisting}
+\cod{con\_sim.sh} antepone \cod{pyrealsense2\_sim/} y \cod{../unitree\_sdk2\_python} al \cod{PYTHONPATH}. Así,
+\cod{import pyrealsense2} carga la cámara simulada sin tocar el código.
+
+\paragraph{Mando simulado} (en el terminal del simulador, letra + ENTER):
+\begin{center}\begin{tabular}{cll}\toprule
+Orden & Equivale a & Efecto\\ \midrule
+\cod{1}..\cod{4} & colocar el robot & salida del nivel N\\
+\cod{r} & recolocar & vuelve a la salida (cambia el signo de la deriva)\\
+\cod{b} & L2 + B & parada de emergencia (FSM 1)\\
+\cod{u} & L2 + arriba & FSM 201\\
+\cod{s} / \cod{q} & --- & estado / salir\\ \bottomrule
+\end{tabular}\end{center}
+
+\subsection{Verificación}
+\begin{lstlisting}[language=bash]
+python3 herramientas/verificar_tirada.py            # última tirada de cada nivel
+python3 herramientas/verificar_tirada.py registros_sim/verdad_n3_XXXX.csv
+\end{lstlisting}
+Imprime el error medio, el RMS, el máximo, el porcentaje del recorrido a menos de \(5\) y \(10\,\mathrm{cm}\), el pie
+máximo y la distancia a la barra. También genera \cod{*\_verificacion.png} con la pista real frente a la trayectoria.
+
+\subsection{En el robot real (PC2)}
+\begin{lstlisting}[language=bash]
+sudo PYTHONNOUSERSITE=1 <python de teleop_venv> seguidor/seguidor.py --iface eth0 --simulacro
+sudo PYTHONNOUSERSITE=1 <python de teleop_venv> seguidor/seguidor.py --iface eth0 --factor 0.5
+\end{lstlisting}
+
+\subsection{Uso de las interfaces desde código propio}
+\begin{lstlisting}[language=Python]
+from unitree_sdk2py.core.channel import ChannelFactoryInitialize, ChannelSubscriber
+from unitree_sdk2py.h1.loco.h1_loco_client import LocoClient
+from unitree_sdk2py.idl.unitree_hg.msg.dds_ import LowState_
+import pyrealsense2 as rs, numpy as np
+
+ChannelFactoryInitialize(0, "lo")                 # "eth0" en el robot
+imu = {}
+sub = ChannelSubscriber("rt/lowstate", LowState_)
+sub.Init(lambda m: imu.update(rpy=m.imu_state.rpy), 10)
+
+loco = LocoClient(); loco.SetTimeout(5.0); loco.Init()
+code, fsm = loco._Call(8001, "{}")                # {"data": 201}
+
+pipe, cfg = rs.pipeline(), rs.config()
+cfg.enable_stream(rs.stream.infrared, 1, 640, 480, rs.format.y8, 30)
+cfg.enable_stream(rs.stream.depth, 640, 480, rs.format.z16, 30)
+perfil = pipe.start(cfg)
+K = perfil.get_stream(rs.stream.infrared, 1).as_video_stream_profile().get_intrinsics()
+f = pipe.wait_for_frames()
+ir = np.asanyarray(f.get_infrared_frame(1).get_data())
+
+loco.Move(0.2, 0.0, 0.1)      # duration = 1 s: hay que repetirlo a 10-20 Hz
+loco.StopMove()
+\end{lstlisting}
+
+\subsection{Configuración}
+\paragraph{\cod{config\_sim.yaml}} (simulador): controlador de marcha, cámara, escena y registro.
+\begin{lstlisting}[language=yaml]
+tipo_marcha: rl              # rl (política de unitree_rl_gym, física) | cinematica
+marcha_rl:
+  repositorio: ../unitree_rl_gym
+  periodo_marcha_s: 0.8      # ciclo con el que se entrenó la política
+  anclar_en_reposo: true     # sin Move, mantener la pose
+robot:
+  modelo_rl: ../unitree_rl_gym/resources/robots/h1_2/scene.xml
+camara:
+  pos: [0.11109, 0.01750, 0.68789]   # en torso_link (URDF de Unitree)
+  pitch_rad: 0.8859                  # cambiarlo para practicar la calibración
+  color: {fx: 604.1, fy: 603.6, cx: 321.3, cy: 236.4}
+  ir:    {fx: 378.8, fy: 378.8, cx: 321.5, cy: 236.0}
+escena:
+  luz_sombra: 0.40           # fracción de luz en la sombra del nivel 3
+\end{lstlisting}
+
+\paragraph{\cod{seguidor/config\_seguidor.yaml}} (seguidor). Contiene todas las ganancias y todos los límites;
+ninguno está fijado en el código.
+\begin{lstlisting}[language=yaml]
+camara:      {fuente: ir, calibrar_al_arrancar: true, compensar_imu: true}
+percepcion:  {resolucion: 0.01, contraste: 0.50, paso: 0.04, hueco_max: 0.55}
+estimacion:              # modelo de la planta, MEDIDO con escalones
+  retardo_s: 0.05
+  tau_s: [0.6, 0.5, 0.16]  # vx, vy, vyaw
+  ganancia: [1.0, 0.7, 0.7]
+  t_deriva_s: 3.0
+control:
+  vx_nominal: 0.30
+  lookahead: 0.85      # m en recta
+  lookahead_min: 0.50  # m en curvas cerradas
+  k_vy: 0.5
+  k_deriva: 1.0
+  latencia_s: 0.30
+  vx_max: 0.40         # límites del enunciado (sección 10)
+  vy_max: 0.20
+  vyaw_max: 0.50
+  factor: 1.0          # 0.5 en las primeras tiradas
+fin:         {objetivo_pelvis: 0.12, confirmaciones: 3}
+supervisor:  {hz_move: 20, t_perdida_max: 1.5, inclinacion_max_deg: 20, palabra: ANDAR}
+\end{lstlisting}
+
+%=====================================================================
+\section{Estructura de ficheros}
+%=====================================================================
+\begin{lstlisting}
+seguidor_linea_sim/
+|-- bringup.sh  lanzar_sim.sh  con_sim.sh      lanzadores
+|-- config_sim.yaml                            configuración del simulador
+|-- COMANDOS.md  README.md                     chuleta y documentación
+|-- sim/
+|   |-- puente_sim.py   simulación, RPC loco, mando, verdad de terreno, procesos
+|   |-- escena.py       escena MuJoCo (suelo, cinta, sombra, D435i) con MjSpec
+|   |-- pista.py        geometría de los niveles y proyección sobre la línea
+|   |-- marcha_rl.py    marcha con física: política RL del H1-2 (por defecto)
+|   |-- marcha.py       marcha cinemática alternativa
+|   |-- camara_shm.py   memoria compartida de la cámara (seqlock)
+|   `-- estado_shm.py   memoria compartida del estado del robot
+|-- pyrealsense2_sim/pyrealsense2/__init__.py  pyrealsense2 simulado
+|-- seguidor/
+|   |-- seguidor.py     programa principal (une los bloques)
+|   |-- percepcion.py   IPM, umbral, recorrido del trazo, calibración
+|   |-- estimacion.py   odometría por órdenes, memoria, deriva
+|   |-- control.py      pure pursuit con latencia y punto de mira adaptativo
+|   |-- supervisor.py   máquina de estados y vigilante (Move/StopMove)
+|   |-- registro.py     CSV + JSON con las métricas
+|   `-- config_seguidor.yaml
+|-- herramientas/   ver_camara.py   verificar_tirada.py
+|-- registros_sim/        verdad de terreno de cada tirada
+../unitree_rl_gym/        repositorio de Unitree: política motion.pt y modelo de 12 juntas
+`-- registros_seguidor/   registros del seguidor
+\end{lstlisting}
+\paragraph{Un ciclo del seguidor} (a la frecuencia de la cámara, \(\sim\)25--30 Hz):
+\begin{enumerate}[leftmargin=*]
+  \item \cod{wait\_for\_frames} (si falla en \(0.6\,\mathrm{s}\): \textsc{Emergencia}).
+  \item IMU en el instante del fotograma $\to$ \(\Delta\varphi,\Delta\vartheta\).
+  \item \cod{Estimador.actualizar}: odometría y deriva.
+  \item \cod{Percepcion.procesar}: IPM, umbral, trazo, barra o esquina, confianza.
+  \item \cod{Estimador.integrar}: memoria, barra, esquina.
+  \item \cod{Supervisor.paso}: salud $\to$ estado $\to$ \cod{Controlador.seguir} $\to$ \cod{Move}.
+  \item \cod{Registro.fila}.
+\end{enumerate}
+
+%=====================================================================
+\section{Resultados en simulación}
+%=====================================================================
+Se ejecutaron los cuatro niveles dos veces con la marcha RL (física) y se midieron con la verdad de terreno
+(tabla~\ref{tab:res}). No hubo ninguna caída y 7 de las 8 tiradas cumplen el criterio de éxito. La que falla se pasó
+del límite del pie por \(2\,\mathrm{mm}\).
+
+\begin{table}[H]\centering
+\caption{Verificación con la marcha RL (error lateral de la pelvis respecto de la línea; dos tiradas por nivel).}\label{tab:res}
+\begin{tabular}{ccccccc}\toprule
+Nivel & Error medio & Error máx. & \% a \(<5\,\mathrm{cm}\) & Pie máx. & Barra & Éxito\\ \midrule
+1 & 4.6 / 4.9 cm & 13.9 / 16.6 cm & 64 / 63 & 27.3 / 30.2 cm & +6.7 / +7.5 cm & sí / no\\
+2 & 3.9 / 4.2 cm & 12.9 / 14.1 cm & 69 / 67 & 26.9 / 27.5 cm & +8.8 / +7.2 cm & sí / sí\\
+3 & 5.7 / 5.2 cm & 14.4 / 12.6 cm & 43 / 47 & 28.1 / 26.4 cm & +7.9 / +10.4 cm & sí / sí\\
+4 & 3.8 / 4.3 cm & 12.8 / 15.8 cm & 75 / 73 & 26.2 / 29.9 cm & +7.0 / +10.8 cm & sí / sí\\ \bottomrule
+\end{tabular}
+\end{table}
+
+Con la marcha cinemática anterior, las ocho tiradas fueron éxito, con un error medio de \(2\)--\(6\,\mathrm{cm}\).
+Con física, el error medio sube a \(4\)--\(6\,\mathrm{cm}\), porque el robot se balancea y deriva de verdad. Los pies
+quedan a \(26\)--\(30\,\mathrm{cm}\) de la línea, justo en el límite: es el punto a mejorar.
+
+\begin{figure}[H]\centering
+\includegraphics[width=0.49\linewidth]{figuras/verif_n3_rl.png}\hfill
+\includegraphics[width=0.49\linewidth]{figuras/verif_n4_rl.png}
+\caption{Verificación con la marcha RL de los niveles 3 (S con sombra y hueco) y 4 (esquina). Arriba, pista real y
+trayectoria de la pelvis coloreada por el error; abajo, error lateral de la pelvis y de los pies a lo largo de la línea.}
+\end{figure}
+
+%=====================================================================
+\section{Limitaciones y diferencias con el robot real}
+%=====================================================================
+\begin{itemize}[leftmargin=*]
+  \item \textbf{La marcha no es la del robot real.} Es la política pública de \cod{unitree\_rl\_gym} (\emph{preview}),
+        no el controlador del firmware. Su respuesta (tabla~\ref{tab:planta}) y su cadencia (2.5 pasos/s frente a
+        1.43) son distintas. En el robot hay que repetir la medida con escalones (pregunta 6.3) y llevar los valores a
+        \cod{estimacion} de \cod{config\_seguidor.yaml}.
+  \item \textbf{Anclaje en reposo.} La corrección que mantiene quieto al robot sin órdenes es propia del simulador.
+  \item \textbf{Modelo de 12 juntas.} El torso y los brazos van fijos; los brazos quedan hacia delante.
+  \item \textbf{La cámara simulada es ideal.} No tiene distorsión, desenfoque ni exposición automática, y la sombra es
+        una penumbra pintada. La percepción real puede necesitar ajustar \cod{contraste} y \cod{ventana\_fondo}.
+  \item \textbf{Pose de la cámara.} Es la del URDF de Unitree. En el robot real, la calibración por profundidad la mide
+        al arrancar.
+  \item \textbf{\cod{cuadrado.py}} lee la FSM con un binario del robot (\cod{lee\_fsm}). En simulación hay que usar
+        \cod{LocoClient().\_Call(8001,"\{\}")}.
+  \item \textbf{Seguridad.} En el robot rigen las condiciones de la sección 10 del enunciado: operador con L2+B, FSM 201
+        comprobada, nadie en la franja de \(1.5\,\mathrm{m}\) y simulacro antes de cualquier orden autónoma (hito 3).
+\end{itemize}
+
+\end{document}

@@ -1,0 +1,123 @@
+# Configuracion del seguidor de linea del H1-2 (ganancias y limites FUERA del codigo,
+# como exige la seccion 5 del enunciado).
+
+camara:
+  fuente: ir                 # ir (no ve sombras, mas campo) | color
+  # Geometria en el marco del robot (origen en el suelo bajo la pelvis, x delante,
+  # y izquierda). altura/pitch/roll se sobrescriben con la calibracion por profundidad.
+  x: 0.111                   # m delante de la pelvis
+  y: 0.0175                  # m a la izquierda (IR1 = origen de la profundidad)
+  # Geometria MEDIDA en el robot real el 05/10/2026 con la cinta negra (repo h1_2_utec,
+  # seguidor_linea/config/geometria.yaml): altura con cinta metrica, inclinacion con dos tramos
+  # de cinta a 1.00 y 4.00 m de la puntera, roll del plano de profundidad. Vale con el torso en la
+  # postura de la calibracion (imu_ref_deg); si la postura cambia, se corrige (postura_lenta_s).
+  altura: 1.66               # m
+  pitch_deg: 54.10           # inclinacion del eje optico bajo la horizontal
+  roll_deg: -0.67
+  yaw_deg: 0.0               # el yaw estatico medido no es fiable (+3.08 y -1.0 en dos dias)
+  imu_ref_deg: [1.512, 1.81] # roll y pitch del torso (IMU) durante la calibracion
+  # El plano de profundidad solo esta SESGADO en el robot (0.8-0.9 grados corto, +1.5 % de altura):
+  # por eso se usa la geometria medida. Con true se recalcula con el plano al arrancar.
+  calibrar_al_arrancar: false
+  # Balanceo: corregir CADA PASO con roll/pitch de la IMU empeora la medida (de ~1 cm a ~3 cm; el
+  # torso oscila como un pendulo). Lo que si se corrige es la POSTURA LENTA del torso (roll/pitch
+  # filtrados ~1.5 s respecto de imu_ref_deg): el pitch del torso cambia de -1 a +1.8 grados entre
+  # sesiones y baja 0.5-1 grado al andar; 1 grado de inclinacion son ~20 cm a 3.5 m.
+  compensar_imu: false       # roll/pitch de cada paso (desaconsejado)
+  postura_lenta_s: 1.5       # 0 = sin corregir la postura
+  compensar_yaw: true        # yaw de la IMU en el instante del fotograma
+  emisor_andando: false      # emisor IR apagado al andar (con el, 4 veces menos margen)
+  desfase_imu_s: 0.010       # la IMU 10 ms antes de que llegue el fotograma (medido)
+
+percepcion:
+  # Vista de pajaro (IPM) del suelo
+  x_min: 0.20
+  x_max: 2.60
+  y_max: 1.30
+  resolucion: 0.01           # m por pixel
+  mediana: 5                 # filtro de mediana (quita los puntos del emisor)
+  polaridad: auto            # auto | oscura (cinta negra: PDF y laboratorio desde el 05/10) | clara
+  fijar_polaridad_tras: 15
+  quiebre_max: 0.020         # m: solo penaliza trazos muy quebrados (cinta real: 3 mm tipico, 9 mm p99)
+  semilla_y_max: 0.6         # m: sin memoria, la linea tiene que empezar a menos de esto del centro   # en auto, fotogramas seguros seguidos para dejarla fija
+  contraste_clara: 0.22      # cinta clara si gris > (1 + c) * fondo (real: ~130 frente a ~89)
+  ventana_fondo: 41          # px, para el umbral adaptativo
+  contraste: 0.30           # oscuro si gris < 0.70 * fondo. Con la D435i real (06/10) la cinta negra
+                             # sale a ~0.3-0.5 del suelo segun desenfoque y reflejos: 0.50 era demasiado justo
+  # Seguimiento del trazo
+  paso: 0.04                 # m por paso al recorrer la linea
+  ancho_cinta: [0.025, 0.11] # m, anchos aceptados
+  semi_busqueda: 0.10        # m a cada lado al buscar el centro de la cinta
+  giro_max_paso_deg: 12      # cambio maximo de rumbo por paso (R minimo ~ 0.2 m)
+  hueco_max: 0.55            # m que se cruza sin ver cinta (interrupcion de 40 cm)
+  ancho_transversal: 0.20    # m: mas ancho que esto = barra de fin o esquina
+  semi_barra: 0.40           # m a cada lado para medir la cinta transversal
+  largo_esperado: 1.2        # m de trazo para confianza 1
+
+estimacion:
+  memoria_s: 8.0             # s que se recuerdan los puntos de la linea
+  # Modelo de la planta (odometria por ordenes), pregunta 6.3. vyaw: MEDIDO en el robot real
+  # (ganancia ~0.95, retardo efectivo 0.3-0.45 s, t63 ~0.55 s); el simulador esta ajustado
+  # a esos valores. vx y vy aun no se han medido en el robot: los de la marcha simulada.
+  retardo_s: 0.15
+  tau_s: [0.6, 0.5, 0.40]      # vx, vy, vyaw (s)
+  ganancia: [1.14, 0.7, 0.95]  # velocidad real / pedida (vx: 0.228 m/s para 0.2, medido el 05/10)
+  # El robot avanza en diagonal, 7.5 grados a la izquierda (medido el 05/10): vy real = 0.13 vx
+  diagonal: 0.1317
+  t_deriva_s: 3.0            # filtro de la estimacion de deriva de rumbo
+  v_minima: 0.18             # m/s: andando no baja de esto (robot real, h1_2_utec RESULTADOS.md)
+  # Barra de fin: distancia anclada en el ULTIMO avistamiento; lo andado desde entonces, con la
+  # odometria por la escala avance real / estimado medida con los avistamientos (idea de h1_2_utec)
+  tolerancia_rasgo_m: 0.25   # avistamiento a mas de esto de los ultimos 5: descartado
+  ventana_escala_s: 3.0      # recta x(s) sobre los avistamientos de este ultimo tramo
+  vistas_min_escala: 8
+  avance_min_escala_m: 0.25  # odometria minima en la ventana para medir la escala
+  escala_limites: [0.5, 2.0]
+
+control:
+  vx_nominal: 0.30           # m/s en recta
+  vx_min: 0.08
+  lookahead: 0.85            # m, punto de mira (pure pursuit) en recta
+  lookahead_min: 0.50        # m, en las curvas mas cerradas
+  k_lookahead: 1.0           # L = lookahead / (1 + k * |kappa|)
+  k_curvatura: 1.6           # vx = vx_nom / (1 + k * |kappa|)
+  k_vy: 0.5                  # vy = k_vy * error lateral bajo los pies
+  vy_max_uso: 0.12
+  kappa_vy_cero: 0.4         # 1/m: con curvatura mayor no se usa vy
+  compensar_diagonal: true   # vy = -diagonal * vx para anular el avance en diagonal
+  k_deriva: 1.0              # compensacion de la deriva de rumbo estimada (0 = sin ella)
+  latencia_s: 0.45           # se predice la pose del robot este tiempo hacia delante
+  acel_vx: 0.30              # m/s^2 de rampa en la orden
+  confianza_min: 0.35
+  # Limites del enunciado (seccion 10). factor = 0.5 en las primeras tiradas de cada nivel.
+  vx_max: 0.40
+  vy_max: 0.20
+  vyaw_max: 0.50
+  factor: 1.0
+
+fin:
+  # Distancia (m) de la pelvis a la barra a la que se quiere quedar parado. La puntera
+  # del pie esta ~0.15 m por delante de la pelvis.
+  objetivo_pelvis: 0.12
+  frenada_k: 0.9             # vx <= k * distancia restante
+  confirmaciones: 3          # veces que hay que ver la barra para creersela
+
+esquina:
+  objetivo_pelvis: 0.00      # parar con la pelvis sobre la esquina
+  vyaw_giro: 0.45
+  tolerancia_deg: 4.0
+  confirmaciones: 3
+
+supervisor:
+  hz_move: 20                # ordenes Move por segundo (como maximo)
+  t_perdida_max: 1.5         # s sin linea (ni en memoria) antes de parar
+  inclinacion_max_deg: 20
+  edad_max_lowstate: 0.25
+  edad_max_camara: 0.6
+  palabra: ANDAR             # hay que teclearla para empezar (salvo --confirmar-auto en simulacion)
+  fsm_cada_s: 2.0            # FSM leida en segundo plano; distinta de 201/204 -> EMERGENCIA
+  umbral_joystick: 0.05      # cualquier eje del mando por encima -> intervencion -> EMERGENCIA
+  duracion_max_s: 120.0      # tirada mas larga -> EMERGENCIA
+
+registro:
+  carpeta: registros_seguidor
