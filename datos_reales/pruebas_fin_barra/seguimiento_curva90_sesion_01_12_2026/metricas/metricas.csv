@@ -1,0 +1,5 @@
+tirada,tipo,factor,estado_final,motivo,duracion_s,e_lat_medio_cm,e_lat_max_cm,conf_sobre_umbral_pct,roll_max_deg,pitch_max_deg,intervenciones,signo_giro_ok_pct,perdida_a_parada_s,escala_fin,umbral,parada_cinta_cm,exito
+20261202_070934,real,0.5,FIN,parado ante la barra (estimado 0.23 m de la pelvis),38.60800004005432,6.559905913978495,24.36,64.19327006039688,2.6,2.92,0,100.0,nan,0.776,0.35,,
+20261202_071338,real,0.5,FIN,parado ante la barra (estimado 0.23 m de la pelvis),39.31000018119812,5.595890957446809,23.84,63.72881355932203,2.62,3.0,0,100.0,nan,0.74,0.35,,
+20261202_071554,real,0.5,FIN,parado ante la barra (estimado 0.26 m de la pelvis),40.40999984741211,7.64707345971564,111.03,69.57955482275351,3.01,3.67,0,100.0,nan,0.947,0.35,,
+20261202_071821,real,0.5,FIN,parado ante la barra (estimado 0.24 m de la pelvis),38.21000003814697,7.770599721059973,30.64,62.51089799476897,2.93,3.03,0,100.0,nan,0.845,0.35,,

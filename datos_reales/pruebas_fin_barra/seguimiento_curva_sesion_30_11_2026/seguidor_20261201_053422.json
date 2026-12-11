@@ -1,0 +1,136 @@
+{
+  "estado_final": "FIN",
+  "motivo": "parado ante la barra (estimado 0.24 m de la pelvis)",
+  "duracion_s": 24.5,
+  "error_lateral_medio_m": 0.0508,
+  "error_lateral_max_m": 0.1907,
+  "tiempo_confianza_sobre_umbral_pct": 81.9,
+  "roll_max_deg": 2.86,
+  "pitch_max_deg": 3.04,
+  "percepcion_ms_media": 5.06,
+  "suavidad_dvyaw_rms": 0.0096,
+  "ordenes_move": 367,
+  "ciclos": 735,
+  "calibracion": null,
+  "confianza_min": 0.35,
+  "fuente": "ir",
+  "simulacro": false,
+  "factor": 0.5,
+  "excepcion": null,
+  "config": {
+    "camara": {
+      "fuente": "ir",
+      "x": 0.111,
+      "y": 0.0175,
+      "altura": 1.66,
+      "pitch_deg": 54.1,
+      "roll_deg": -0.67,
+      "yaw_deg": 0.0,
+      "imu_ref_deg": [
+        1.512,
+        1.81
+      ],
+      "calibrar_al_arrancar": false,
+      "compensar_imu": false,
+      "postura_lenta_s": 1.5,
+      "compensar_yaw": true,
+      "emisor_andando": false,
+      "desfase_imu_s": 0.01
+    },
+    "percepcion": {
+      "x_min": 0.2,
+      "x_max": 2.6,
+      "y_max": 1.3,
+      "resolucion": 0.01,
+      "mediana": 5,
+      "polaridad": "auto",
+      "fijar_polaridad_tras": 15,
+      "quiebre_max": 0.02,
+      "semilla_y_max": 0.6,
+      "contraste_clara": 0.22,
+      "ventana_fondo": 41,
+      "contraste": 0.3,
+      "paso": 0.04,
+      "ancho_cinta": [
+        0.025,
+        0.11
+      ],
+      "semi_busqueda": 0.1,
+      "giro_max_paso_deg": 12,
+      "hueco_max": 0.55,
+      "ancho_transversal": 0.2,
+      "semi_barra": 0.4,
+      "largo_esperado": 1.2
+    },
+    "estimacion": {
+      "memoria_s": 8.0,
+      "retardo_s": 0.15,
+      "tau_s": [
+        0.6,
+        0.5,
+        0.4
+      ],
+      "ganancia": [
+        1.14,
+        0.7,
+        0.95
+      ],
+      "diagonal": 0.1317,
+      "t_deriva_s": 3.0,
+      "v_minima": 0.18,
+      "tolerancia_rasgo_m": 0.25,
+      "ventana_escala_s": 3.0,
+      "vistas_min_escala": 8,
+      "avance_min_escala_m": 0.25,
+      "escala_limites": [
+        0.5,
+        2.0
+      ]
+    },
+    "control": {
+      "vx_nominal": 0.3,
+      "vx_min": 0.08,
+      "lookahead": 0.85,
+      "lookahead_min": 0.5,
+      "k_lookahead": 1.0,
+      "k_curvatura": 1.6,
+      "k_vy": 0.5,
+      "vy_max_uso": 0.12,
+      "kappa_vy_cero": 0.4,
+      "compensar_diagonal": true,
+      "k_deriva": 1.0,
+      "latencia_s": 0.45,
+      "acel_vx": 0.3,
+      "confianza_min": 0.35,
+      "vx_max": 0.4,
+      "vy_max": 0.2,
+      "vyaw_max": 0.5,
+      "factor": 0.5
+    },
+    "fin": {
+      "objetivo_pelvis": 0.12,
+      "frenada_k": 0.9,
+      "confirmaciones": 3
+    },
+    "esquina": {
+      "objetivo_pelvis": 0.0,
+      "vyaw_giro": 0.45,
+      "tolerancia_deg": 4.0,
+      "confirmaciones": 3
+    },
+    "supervisor": {
+      "hz_move": 20,
+      "t_perdida_max": 1.5,
+      "inclinacion_max_deg": 20,
+      "edad_max_lowstate": 0.25,
+      "edad_max_camara": 0.6,
+      "palabra": "ANDAR",
+      "fsm_cada_s": 2.0,
+      "umbral_joystick": 0.05,
+      "duracion_max_s": 120.0
+    },
+    "registro": {
+      "carpeta": "registros_seguidor"
+    }
+  }
+}
